@@ -53,6 +53,28 @@ const newFeed = (): FeedState => ({
   stream: { kind: 'connecting', attempt: 0 },
 });
 
+/**
+ * Asset ids come in two forms and they are not interchangeable.
+ *
+ *   human   BTC-USD   what a URL, a link and a screen share use, because a
+ *                     slash does not survive a path or a hash
+ *   machine BTC/USD   what the engine's API takes and what every served row
+ *                     carries in its `asset` field
+ *
+ * The URL form is lossy: a machine id that contains a dash of its own would be
+ * ambiguous, so conversion is by lookup against the ids the engine has actually
+ * served, never by blind substitution.
+ */
+function toMachineAssetId(human: string, known: readonly string[]): string {
+  if (known.includes(human)) return human;
+  const byUrl = known.find((id) => id.replace(/\//g, '-') === human);
+  return byUrl ?? human;
+}
+
+function toHumanAssetId(machine: string): string {
+  return machine.replace(/\//g, '-');
+}
+
 class Desk {
   private readonly root: HTMLElement;
   private readonly market = newFeed();
@@ -294,7 +316,8 @@ class Desk {
     const hash = location.hash.replace(/^#/, '');
     const match = /^\/contract\/(.+)$/.exec(hash);
     if (match && match[1]) {
-      this.showContract(decodeURIComponent(match[1]).replace(/-/g, '/'));
+      const human = decodeURIComponent(match[1]);
+      void this.showContract(toMachineAssetId(human, this.marketRows().map((row) => row.asset)));
       return;
     }
     if (hash.startsWith('/ws')) {
@@ -306,7 +329,7 @@ class Desk {
   }
 
   private openContract(asset: string): void {
-    location.hash = `/contract/${encodeURIComponent(asset.replace(/\//g, '-'))}`;
+    location.hash = `/contract/${encodeURIComponent(toHumanAssetId(asset))}`;
   }
 
   private static readonly DEFAULT_LEFT = ['tape', 'series'];
@@ -361,11 +384,14 @@ class Desk {
    * computed here are spread (from the served bid and ask) and age, and both are
    * labelled derived. A number that cannot be traced is not on the page.
    */
-  private showContract(asset: string): void {
+  private async showContract(asset: string): Promise<void> {
     this.stripWrap.classList.add('collapsed');
     this.grid.classList.add('single');
     const market = this.marketRows().find((row) => row.asset === asset);
     const quotes = this.tapeRowsServed().filter((row) => row.asset === asset);
+    // This page asks for the bars it shows. It used to render whatever the desk
+    // had happened to fetch, which is empty when the page is opened from a link.
+    const history = await this.fetchSeries(asset);
 
     const panel = el('section', 'panel contract');
     const head = el('div', 'panel-head');
@@ -474,11 +500,11 @@ class Desk {
     contrib.append(cHead, cBody);
     body.append(contrib);
 
-    const lastBar = this.series.rows.filter((bar) => bar.asset === asset).at(-1);
+    const lastBar = history.rows.filter((bar) => bar.asset === asset).at(-1);
     const historyHead = el('div', 'panel-head sub-head');
     historyHead.append(el('h2', undefined, 'HISTORY'), el('span', 'sub', 'one-minute bars from the store'));
     body.append(historyHead);
-    const history = el('div', 'history');
+    const historyBox = el('div', 'history');
     if (lastBar) {
       const items: Array<[string, string]> = [
         ['MINUTE', lastBar.minute.replace('T', ' ')],
@@ -494,12 +520,20 @@ class Desk {
       for (const [key, value] of items) {
         const box = el('span');
         box.append(el('span', 'k', `${key} `), el('span', 'v', value));
-        history.append(box);
+        historyBox.append(box);
       }
+    } else if (history.error) {
+      historyBox.append(el('span', 'empty err', `history fetch failed: ${history.error}`));
     } else {
-      history.append(el('span', 'empty', 'no bars in the store for this asset yet'));
+      historyBox.append(
+        el(
+          'span',
+          'empty',
+          `the store answered with zero bars for ${asset} at ${exactStamp(new Date().toISOString())}`,
+        ),
+      );
     }
-    body.append(history);
+    body.append(historyBox);
 
     body.append(
       el(
@@ -696,15 +730,25 @@ class Desk {
     this.paint();
   }
 
-  private async loadSeries(asset: string): Promise<void> {
+  /**
+   * One place that asks the engine for bars. It reports what happened instead of
+   * collapsing failure into emptiness: a caller can tell "the store has no bars"
+   * from "the request did not come back", and must say which.
+   */
+  private async fetchSeries(asset: string): Promise<{ rows: SeriesRow[]; error: string | null }> {
     try {
       const snapshot = await fetchSnapshot(`/v1/series?asset=${encodeURIComponent(asset)}`);
       const rows = snapshot.rows.filter((row): row is SeriesRow => row.kind === 'series');
       rows.sort((a, b) => (a.minute < b.minute ? -1 : a.minute > b.minute ? 1 : 0));
-      this.series = { asset, rows, error: null, fetchedAt: Date.now() };
+      return { rows, error: null };
     } catch (error) {
-      this.series = { asset, rows: [], error: String(error), fetchedAt: Date.now() };
+      return { rows: [], error: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  private async loadSeries(asset: string): Promise<void> {
+    const { rows, error } = await this.fetchSeries(asset);
+    this.series = { asset, rows, error, fetchedAt: Date.now() };
     this.drawChart();
     this.paintChartMeta();
     this.paintFeeds();
