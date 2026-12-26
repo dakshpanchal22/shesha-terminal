@@ -1,0 +1,16 @@
+import puppeteer from 'puppeteer-core';
+const url = process.argv[2];
+const b = await puppeteer.launch({executablePath:'/usr/bin/google-chrome', headless:'new', args:['--no-sandbox','--disable-dev-shm-usage']});
+const p = await b.newPage();
+const errors = [];
+p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+await p.setViewport({width:390,height:844,deviceScaleFactor:3,isMobile:true,hasTouch:true});
+await p.goto(url, {waitUntil:'domcontentloaded'});
+await p.waitForSelector('.trow', {timeout:25000});
+await new Promise(r=>setTimeout(r,5000));
+const before = await p.evaluate(()=>({pill:document.querySelector('.pill')?.textContent?.trim(), frames:document.querySelector('.statusbar')?.textContent?.match(/FRAMES\s*(\d+\/\d+)/)?.[1]}));
+await new Promise(r=>setTimeout(r,4000));
+const after = await p.evaluate(()=>({pill:document.querySelector('.pill')?.textContent?.trim(), frames:document.querySelector('.statusbar')?.textContent?.match(/FRAMES\s*(\d+\/\d+)/)?.[1], rows:document.querySelectorAll('.trow').length}));
+await p.screenshot({path:'/downloads/tunnel-phone.png'});
+console.log(JSON.stringify({before, after, errors:errors.slice(0,3)}));
+await b.close();
