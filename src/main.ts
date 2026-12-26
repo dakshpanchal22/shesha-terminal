@@ -1,5 +1,6 @@
 import './styles.css';
 import { fetchSnapshot, openStream, type StreamHandle, type StreamState } from './engine/client';
+import { CommandLine } from './ui/command';
 import { isMarket, isTape, type Frame, type MarketRow, type SeriesRow, type TapeRow } from './engine/types';
 import { age, ageOf, bps, exactStamp, latency, price, spreadBps, utcClock, utcStamp } from './ui/format';
 
@@ -89,6 +90,7 @@ class Desk {
   private contractRenderedAt = 0;
   private readonly panels: Record<string, HTMLElement> = {};
   private readonly linkChip = el('button', 'link-chip');
+  private command!: CommandLine;
   private readonly tapeBody = el('div', 'tbody');
   private readonly provHead = el('div', 'prov-head');
   private readonly provBody = el('div', 'tbody');
@@ -233,6 +235,14 @@ class Desk {
 
     this.stripWrap.append(this.strip);
     this.root.append(bar, this.lagBanner, this.stripWrap, grid, status);
+
+    this.command = new CommandLine({
+      candidates: () => this.commandCandidates(),
+      submit: (text) => this.runCommand(text),
+      grammar: () => 'contract BTC · quote BTC · ws tape,series provenance · desk · help',
+    });
+    this.command.mount(this.root);
+
     this.bindRoutes();
     this.buildHelp();
     this.root.append(this.help);
@@ -502,6 +512,154 @@ class Desk {
 
     panel.append(body);
     this.grid.replaceChildren(panel);
+  }
+
+  /* --------------------------------------------------------------- commands */
+
+  private commandCandidates(): string[] {
+    const verbs = ['help', 'desk', 'contract', 'quote', 'ws', 'select', 'clear'];
+    const assets = this.assets().flatMap((asset) => [asset, asset.split('/')[0] ?? asset]);
+    const panels = ['tape', 'series', 'provenance', 'feeds'];
+    return [...verbs, ...assets, ...panels];
+  }
+
+  private resolveAsset(token: string | undefined): string | null {
+    if (!token) return null;
+    const wanted = token.toUpperCase().replace('-', '/');
+    const assets = this.assets();
+    return (
+      assets.find((asset) => asset.toUpperCase() === wanted) ??
+      assets.find((asset) => asset.toUpperCase().startsWith(`${wanted}/`)) ??
+      null
+    );
+  }
+
+  /**
+   * Commands either navigate or print. A command that prints a number prints the
+   * stamp beside it, in the same row: the command line is the easiest place in a
+   * terminal to lose provenance, so it is the place it is checked hardest.
+   */
+  private runCommand(text: string): HTMLElement | string | null {
+    const tokens = text.trim().split(/\s+/);
+    const verb = (tokens[0] ?? '').toLowerCase();
+
+    if (verb === 'help') return this.commandHelp();
+    if (verb === 'clear') {
+      this.command.clear();
+      return null;
+    }
+    if (verb === 'desk') {
+      location.hash = '';
+      return 'desk';
+    }
+    if (verb === 'select') {
+      const asset = this.resolveAsset(tokens[1]);
+      if (!asset) return `no such asset: ${tokens[1] ?? '(none)'}`;
+      this.selected = this.assets().indexOf(asset);
+      this.paint();
+      return `selected ${asset}`;
+    }
+    if (verb === 'contract') {
+      const asset = this.resolveAsset(tokens[1]);
+      if (!asset) return `no such asset: ${tokens[1] ?? '(none)'}`;
+      this.openContract(asset);
+      return `contract ${asset}`;
+    }
+    if (verb === 'quote') {
+      const asset = this.resolveAsset(tokens[1]) ?? this.selectedAsset();
+      if (!asset) return 'no asset selected';
+      return this.quoteOutput(asset);
+    }
+    if (verb === 'ws') {
+      const left = (tokens[1] ?? 'tape,series').split(',').filter((name) => name in this.panels);
+      const right = (tokens[2] ?? 'provenance,feeds').split(',').filter((name) => name in this.panels);
+      if (left.length === 0 && right.length === 0) return 'no known panels in that layout';
+      location.hash = `/ws?left=${left.join(',')}&right=${right.join(',')}`;
+      return `workspace ${left.join(',')} | ${right.join(',')}`;
+    }
+
+    // A bare asset is a jump to its contract page: the shortest thing a desk types.
+    const asset = this.resolveAsset(tokens[0]);
+    if (asset) {
+      this.openContract(asset);
+      return `contract ${asset}`;
+    }
+    return `unknown command: ${text.trim()} — try help`;
+  }
+
+  private commandHelp(): HTMLElement {
+    const list = el('div', 'cmd-help');
+    const rows: Array<[string, string]> = [
+      ['BTC', 'open the contract page for BTC/USD (any asset works bare)'],
+      ['contract BTC', 'the same, spelled out'],
+      ['quote BTC', 'the composite and every venue quote, each with its stamp'],
+      ['ws tape,series provenance', 'a layout; the columns are the link'],
+      ['desk', 'back to the default desk'],
+      ['select ETH', 'move the selection without changing screen'],
+      ['clear', 'empty this output'],
+    ];
+    for (const [command, meaning] of rows) {
+      const row = el('div', 'cmd-help-row');
+      row.append(el('span', 'cmd-help-key', command), el('span', 'cmd-help-text', meaning));
+      list.append(row);
+    }
+    list.append(el('div', 'cmd-help-note', 'Tab completes, ↑ ↓ walk history, Esc closes.'));
+    return list;
+  }
+
+  private quoteOutput(asset: string): HTMLElement | string {
+    const market = this.marketRows().find((row) => row.asset === asset);
+    const quotes = this.tapeRowsServed().filter((row) => row.asset === asset);
+    if (!market) return `no composite for ${asset} on the current snapshot`;
+
+    const wrap = el('div', 'cmd-quote');
+    const head = el('div', 'cmd-quote-head');
+    head.append(
+      el('span', 'cmd-quote-asset', market.asset),
+      el('span', 'cmd-quote-price', price(market.price)),
+      el('span', 'cmd-quote-meta', `composite · dispersion ${bps(market.dispersion_bps)} bps · ${market.provenance.length} venues · computed ${exactStamp(market.computed_at)}`),
+    );
+    wrap.append(head);
+
+    const table = el('div', 'table');
+    const thead = el('div', 'thead quote-grid');
+    thead.append(
+      el('span', undefined, 'VENUE'),
+      el('span', undefined, 'FEED · SYMBOL'),
+      el('span', 'num', 'BID'),
+      el('span', 'num', 'ASK'),
+      el('span', 'num derived', 'SPR bps'),
+      el('span', undefined, 'VENUE TS'),
+      el('span', undefined, 'RECEIVED'),
+      el('span', 'num', 'LAT'),
+      el('span', undefined, 'LIC'),
+      el('span', undefined, 'Q'),
+    );
+    const tbody = el('div', 'tbody');
+    for (const quote of quotes) {
+      const stamp = quote.provenance;
+      const row = el('div', 'trow quote-grid');
+      row.append(
+        el('span', 'venue', quote.venue),
+        el('span', 'feed', `${stamp.feed_id} · ${stamp.venue_symbol}`),
+        el('span', 'num', quote.bid === null ? '—' : price(quote.bid)),
+        el('span', 'num', quote.ask === null ? '—' : price(quote.ask)),
+        el('span', 'num derived', bps(spreadBps(quote.bid, quote.ask))),
+        el('span', 'ts', utcStamp(stamp.venue_ts), stamp.venue_ts ? 'venue timestamp' : 'venue publishes none'),
+        el('span', 'ts', utcStamp(stamp.received_ts)),
+        el('span', 'lat num', latency(stamp.latency_ms)),
+        el('span', 'lic', stamp.licence_tag),
+        el('span', `q ${stamp.quality}`, stamp.quality === 'real-time' ? 'RT' : stamp.quality === 'delayed' ? 'DLY' : 'CMP'),
+      );
+      tbody.append(row);
+    }
+    if (quotes.length === 0) tbody.append(el('div', 'empty', 'no venue quote for this asset in the current tape'));
+    table.append(thead, tbody);
+    wrap.append(table);
+    wrap.append(
+      el('div', 'cmd-quote-note', 'Spread is derived from the served bid and ask; every other figure is served with the stamp beside it.'),
+    );
+    return wrap;
   }
 
   /* ------------------------------------------------------------------- boot */
@@ -1191,13 +1349,18 @@ class Desk {
         if (location.hash) location.hash = '';
         return;
       }
-      if (event.key === 'w' && !event.metaKey && !event.ctrlKey) {
-        location.hash = '/ws?left=tape,series&right=provenance,feeds';
+      if ((event.key === 'k' && (event.metaKey || event.ctrlKey)) || event.key === '/') {
+        event.preventDefault();
+        this.command.open();
         return;
       }
-      if (event.key === 'c' && !event.metaKey && !event.ctrlKey) {
-        const asset = this.selectedAsset();
-        if (asset) this.openContract(asset);
+      // A terminal takes typing from anywhere: a printable character opens the
+      // command line with that character already there.
+      const target = event.target as HTMLElement | null;
+      const typingElsewhere = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      if (!typingElsewhere && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        this.command.open(event.key);
         return;
       }
       const assets = this.assets();

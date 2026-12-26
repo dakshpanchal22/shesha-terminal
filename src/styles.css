@@ -329,6 +329,51 @@ body { overflow: hidden; }
   color: var(--ink-3);
 }
 
+/* ---------- command line ---------- */
+
+.cmd {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  max-height: 62vh;
+  background: rgba(10, 12, 15, 0.98);
+  border-top: 1px solid var(--line);
+  box-shadow: 0 -18px 40px rgba(0, 0, 0, 0.55);
+}
+.cmd.hidden { display: none; }
+.cmd-output { overflow-y: auto; padding: 10px 14px 4px; font-size: 11px; color: var(--ink-2); scrollbar-width: thin; }
+.cmd-output:empty { display: none; }
+.cmd-line { padding: 2px 0; }
+.cmd-ghost { padding: 0 14px; min-height: 14px; font-size: 10px; color: var(--ink-4); letter-spacing: 0.04em; }
+.cmd-bar { display: flex; align-items: center; gap: 9px; padding: 8px 14px; border-top: 1px solid var(--line-soft); }
+.cmd-prompt { color: var(--amber); font-size: 14px; }
+.cmd-input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+.cmd-input::placeholder { color: var(--ink-4); }
+.cmd-grammar { padding: 0 14px 9px; font-size: 9.5px; color: var(--ink-4); letter-spacing: 0.04em; }
+.cmd-help-row { display: grid; grid-template-columns: 230px 1fr; gap: 10px; padding: 2px 0; }
+.cmd-help-key { color: var(--amber); }
+.cmd-help-text { color: var(--ink-2); }
+.cmd-help-note { margin-top: 7px; color: var(--ink-4); }
+.cmd-quote-head { display: flex; gap: 14px; align-items: baseline; padding: 2px 0 6px; }
+.cmd-quote-asset { color: var(--ink-2); letter-spacing: 0.14em; }
+.cmd-quote-price { font-size: 19px; color: var(--violet); }
+.cmd-quote-meta { font-size: 9.5px; color: var(--ink-3); }
+.cmd-quote-note { padding-top: 7px; font-size: 9.5px; color: var(--ink-4); }
+.cmd-quote .quote-grid { grid-template-columns: 60px minmax(140px, 1fr) 84px 84px 50px 92px 92px 42px 52px 26px; }
+.cmd-quote .trow { height: 22px; font-size: 10.5px; }
+.cmd-quote .thead { height: 20px; }
+
 /* ---------- status bar ---------- */
 
 .statusbar {
