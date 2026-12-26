@@ -21,7 +21,7 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM debian:stable-slim
+FROM node:22-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=engine /src/target/release/shesha-engine /usr/local/bin/shesha-engine
