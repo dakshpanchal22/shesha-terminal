@@ -64,6 +64,52 @@ gate goes in front of the desk before the tag ships, not after. The gate is a
 shared secret checked by the desk server before it proxies anything, plus a
 decision about whether a licensed deployment is exposed publicly at all.
 
+## The hosted option, worked out (26 December 2026)
+
+**Render free web service, one Docker image running all three processes.** Render's
+own Docker page states free container hosting with no credit card, 750 instance
+hours per workspace per month. Koyeb is out: its pricing FAQ says it requires a
+card and places a $29 authorisation hold. Fly.io's free allowance is gone.
+
+One container, not three services, because the engine and the gateway bind
+loopback by design. Inside one network namespace the desk reaches both on
+127.0.0.1, and only the desk is exposed. **No engine change and no fork:** the
+engine's loopback bind is correct for this shape, and the engine track does not
+need to touch it.
+
+The desk gained one setting for this: `SHESHA_BIND` (default `127.0.0.1`, container
+sets `0.0.0.0`), and it already read `$PORT`. That is the whole code change.
+
+### Does the ephemeral disk matter? Measured, not assumed
+
+The claim that "the engine backfills its series on start" is **half right**. In the
+engine as it stands, `serve` does *not* backfill: it reads `bars_1m` from the store
+and serves what is there. The backfill lives in `capture`, which pulls real
+Coinbase candles and writes them as bars.
+
+So the container runs `capture` once at boot, then `serve`, then a seat, then the
+gateway, then the desk. Measured on a cold start with an empty data directory:
+**350 one-minute bars within about three seconds**, and the read API answering
+with a live composite. The ephemeral disk therefore costs nothing that matters:
+history is rebuilt from the venues on every boot, and the seat is reissued on
+every boot because the store is empty.
+
+### What it still cannot do
+
+A free Render service spins down after 15 minutes without inbound traffic and
+cold-starts in about a minute. That is not always-on; it is always-available with
+a wake-up. For a terminal opened by a person, that is the right trade. For an
+engine that must collect 24/7, no free, card-free host exists — the same
+conclusion as before, now with the hosting path built and measured.
+
+### What the deploy needs from him
+
+- A Render account. Sign-up is email or GitHub OAuth; no card for free instances.
+- Read access to the private engine repository **at build time**. The image clones
+  it, so the build needs a read-only token or deploy key stored as a Render build
+  secret. That is the one decision that is his, because it puts a credential in a
+  third-party build system.
+
 ## Using it
 
 ```bash

@@ -23,6 +23,12 @@ import { extname, join, resolve, sep } from 'node:path';
 import { acceptKey, fixturePayload, streamFrame, type Scenario } from './fixture';
 
 const PORT = Number(process.env.PORT ?? 4173);
+/**
+ * Loopback by default: on a laptop the tunnel or a reverse proxy reaches the desk
+ * from the same machine. In a container the platform's router arrives from
+ * outside, so the container sets SHESHA_BIND=0.0.0.0. Nothing else changes.
+ */
+const BIND = process.env.SHESHA_BIND ?? '127.0.0.1';
 /** Set to `lag` or `revoked` to serve the wire contract from fixtures instead of the engine. */
 const FIXTURE = (process.env.SHESHA_FIXTURE ?? '').trim() as Scenario | '';
 const ENGINE = new URL(process.env.SHESHA_ENGINE ?? 'http://127.0.0.1:8081');
@@ -218,8 +224,8 @@ server.on('upgrade', (request, socket, head) => {
   proxyUpgrade(request, socket, head);
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`shesha desk on http://127.0.0.1:${PORT}`);
+server.listen(PORT, BIND, () => {
+  console.log(`shesha desk on http://${BIND}:${PORT}`);
   if (FIXTURE) {
     console.log(`  FIXTURE MODE (${FIXTURE}): synthetic frames, no engine, no seat. Not live data.`);
     return;
