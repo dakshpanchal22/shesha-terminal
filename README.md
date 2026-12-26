@@ -107,6 +107,18 @@ instead of reconnecting in a loop.
 
 ## Screens
 
+Routes live in the URL, because a desk shares a screen by pasting a link:
+
+```
+/                                  the desk
+#/contract/BTC-USD                 one asset, every figure with its stamp
+#/ws?left=series&right=provenance  a two-panel layout, encoded in the link
+```
+
+The header carries the current layout as a chip; clicking it copies the link.
+`w` opens the workspace form of the current layout, `c` opens the contract page
+for the selected asset, `Esc` returns to the desk.
+
 **Desk** (this one). The market strip carries the engine's composite price per
 asset, its quality, the dispersion across venues and how many venues contributed.
 The tape is the live socket, newest first, one row per venue and asset, with the
@@ -121,6 +133,51 @@ is coloured for decoration.
 
 **Keyboard**: `1`–`9` select an asset, `↑`/`↓` or `j`/`k` move the selection, `?`
 shows the key list.
+
+## The contract page
+
+`#/contract/BTC-USD` is stricter than the desk: every figure on it carries the
+stamp it came from, in the same row. Bid and ask sit beside their venue
+timestamp, receipt timestamp, latency, licence tag and quality flag. The
+composite is broken out into the stamps it was built from, and the last bar of
+history carries its source and its quality. The only two values computed on the
+page are spread (from the served bid and ask) and age, both labelled derived. A
+number that cannot be traced to a stamp is not on the page.
+
+## The workspace
+
+A layout is an ordered list of panels per column, encoded in the URL:
+
+```
+#/ws?left=tape,series&right=provenance,feeds     the desk's own arrangement
+#/ws?left=series&right=provenance                two panels
+#/ws?left=tape,series,feeds&right=provenance     a different desk's arrangement
+```
+
+Panels are `tape`, `series`, `provenance` and `feeds`. The same panel element is
+moved into the column the link names, so there is one implementation of each
+panel rather than one per layout, and a link cannot describe a layout the code
+cannot build: unknown names are dropped and the rest still render.
+
+## Capturing states a healthy stack will not produce
+
+Two behaviours matter most and neither happens on a healthy loopback seat: a
+frame the gateway marked as lagged, and a socket closed because the seat was
+revoked. `server/desk.ts` has a fixture mode that serves the same wire contract
+with synthetic rows, so the screen's real code can be exercised:
+
+```bash
+SHESHA_FIXTURE=lag PORT=4180 npm run desk        # frames whose lagged count stays non-zero
+SHESHA_FIXTURE=revoked PORT=4181 npm run desk    # four frames, then close 1008 "403 seat revoked"
+
+node scripts/states.mjs 'http://127.0.0.1:4180/?fixture=lag' /tmp/lag.png lag
+node scripts/states.mjs 'http://127.0.0.1:4181/?fixture=revoked' /tmp/revoked.png revoked
+```
+
+The script waits for the state to appear in the DOM before it shoots, so a
+capture cannot quietly show the normal screen. Every fixture page carries a
+FIXTURE tag in the header, so no capture of it can be mistaken for live market
+data.
 
 ## The wire contract this builds against
 

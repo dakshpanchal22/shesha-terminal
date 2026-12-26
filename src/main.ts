@@ -30,10 +30,16 @@ interface FeedState {
   stream: StreamState;
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+  title?: string,
+): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
+  if (title !== undefined) node.title = title;
   return node;
 }
 
@@ -78,6 +84,11 @@ class Desk {
 
   // strip, tables, status
   private readonly strip = el('section', 'strip');
+  private readonly stripWrap = el('div', 'strip-wrap');
+  private readonly grid = el('main', 'grid');
+  private contractRenderedAt = 0;
+  private readonly panels: Record<string, HTMLElement> = {};
+  private readonly linkChip = el('button', 'link-chip');
   private readonly tapeBody = el('div', 'tbody');
   private readonly provHead = el('div', 'prov-head');
   private readonly provBody = el('div', 'tbody');
@@ -102,6 +113,21 @@ class Desk {
     mark.src = '/mark.svg';
     mark.alt = '';
     brand.append(mark, el('span', 'word', 'KRYPTO SHESHA'), el('span', 'tag', 'A digital assets terminal'));
+    // The layout lives in the URL, so the URL is part of the screen: a desk shares
+    // a screen by pasting the link, and this is the link.
+    this.linkChip.type = 'button';
+    this.linkChip.title = 'this layout is the link — click to copy';
+    this.linkChip.onclick = () => {
+      void navigator.clipboard?.writeText(location.href);
+      this.linkChip.classList.add('copied');
+      window.setTimeout(() => this.linkChip.classList.remove('copied'), 900);
+    };
+    brand.append(this.linkChip);
+    // Fixture mode exists to photograph states a healthy stack never produces.
+    // The tag makes sure no capture of it can be mistaken for live data.
+    if (new URLSearchParams(location.search).has('fixture')) {
+      brand.append(el('span', 'fixture-tag', 'FIXTURE'));
+    }
 
     const right = el('div', 'bar-right');
     right.append(
@@ -113,7 +139,7 @@ class Desk {
     );
     bar.append(brand, right);
 
-    const grid = el('main', 'grid');
+    const grid = this.grid;
 
     const tapePanel = el('section', 'panel tape');
     const tapeHead = el('div', 'panel-head');
@@ -197,13 +223,17 @@ class Desk {
     rightColumn.append(provPanel, feedPanel);
 
     grid.append(leftColumn, rightColumn);
+    this.panels.tape = tapePanel;
+    this.panels.series = chartPanel;
+    this.panels.provenance = provPanel;
+    this.panels.feeds = feedPanel;
 
     const status = el('footer', 'statusbar');
     status.append(this.statusLeft, this.statusRight);
 
-    const stripWrap = el('div', 'strip-wrap');
-    stripWrap.append(this.strip);
-    this.root.append(bar, this.lagBanner, stripWrap, grid, status);
+    this.stripWrap.append(this.strip);
+    this.root.append(bar, this.lagBanner, this.stripWrap, grid, status);
+    this.bindRoutes();
     this.buildHelp();
     this.root.append(this.help);
   }
@@ -220,6 +250,8 @@ class Desk {
     const dl = el('dl');
     const rows: Array<[string, string]> = [
       ['1 … 9', 'select asset by position'],
+      ['c', 'contract page for the selected asset'],
+      ['w', 'workspace form of this layout, as a link'],
       ['↑ / ↓  j / k', 'move the selection'],
       ['?', 'this panel'],
       ['Esc', 'close'],
@@ -239,6 +271,237 @@ class Desk {
     );
     this.help.append(card);
     this.help.hidden = true;
+  }
+
+  /* ------------------------------------------------------------------ routes */
+
+  private bindRoutes(): void {
+    window.addEventListener('hashchange', () => this.applyRoute());
+    this.applyRoute();
+  }
+
+  private applyRoute(): void {
+    const hash = location.hash.replace(/^#/, '');
+    const match = /^\/contract\/(.+)$/.exec(hash);
+    if (match && match[1]) {
+      this.showContract(decodeURIComponent(match[1]).replace(/-/g, '/'));
+      return;
+    }
+    if (hash.startsWith('/ws')) {
+      const query = hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '';
+      this.showWorkspace(new URLSearchParams(query));
+      return;
+    }
+    this.showDesk();
+  }
+
+  private openContract(asset: string): void {
+    location.hash = `/contract/${encodeURIComponent(asset.replace(/\//g, '-'))}`;
+  }
+
+  private static readonly DEFAULT_LEFT = ['tape', 'series'];
+  private static readonly DEFAULT_RIGHT = ['provenance', 'feeds'];
+
+  private showDesk(): void {
+    this.stripWrap.classList.remove('collapsed');
+    this.grid.classList.remove('single');
+    this.renderWorkspace(Desk.DEFAULT_LEFT, Desk.DEFAULT_RIGHT);
+    this.paint();
+  }
+
+  /**
+   * A layout is an ordered list of panels per column, and it lives in the URL:
+   *   #/ws?left=tape&right=provenance,feeds
+   * The panels are the same elements the desk uses, moved into the columns the
+   * link names, so there is one implementation of each panel, not one per layout.
+   */
+  private renderWorkspace(left: string[], right: string[]): void {
+    const build = (names: string[]): HTMLElement => {
+      const column = el('div', 'column');
+      for (const name of names) {
+        const panel = this.panels[name];
+        if (panel) column.append(panel);
+      }
+      return column;
+    };
+    const leftColumn = build(left);
+    const rightColumn = build(right);
+    this.grid.replaceChildren(leftColumn, rightColumn);
+    if (right.length === 0) {
+      leftColumn.classList.add('wide');
+      this.grid.classList.add('single');
+    }
+  }
+
+  private showWorkspace(params: URLSearchParams): void {
+    const parse = (key: string, fallback: string[]): string[] => {
+      const raw = params.get(key);
+      if (raw === null) return fallback;
+      return raw.split(',').map((name) => name.trim()).filter((name) => name in this.panels);
+    };
+    this.stripWrap.classList.remove('collapsed');
+    this.grid.classList.remove('single');
+    this.renderWorkspace(parse('left', Desk.DEFAULT_LEFT), parse('right', Desk.DEFAULT_RIGHT));
+    this.paint();
+  }
+
+  /**
+   * The contract page. Its rule is stricter than the desk's: every figure carries
+   * the stamp it came from, in the same row as the figure. The only two values
+   * computed here are spread (from the served bid and ask) and age, and both are
+   * labelled derived. A number that cannot be traced is not on the page.
+   */
+  private showContract(asset: string): void {
+    this.stripWrap.classList.add('collapsed');
+    this.grid.classList.add('single');
+    const market = this.marketRows().find((row) => row.asset === asset);
+    const quotes = this.tapeRowsServed().filter((row) => row.asset === asset);
+
+    const panel = el('section', 'panel contract');
+    const head = el('div', 'panel-head');
+    head.append(
+      el('h2', undefined, 'CONTRACT'),
+      el('span', 'sub', asset),
+      el('span', 'right', 'every figure carries its stamp'),
+    );
+    panel.append(head);
+
+    const body = el('div', 'contract-body');
+
+    if (!market) {
+      body.append(el('div', 'empty', 'no composite for this asset on the current snapshot'));
+      panel.append(body);
+      this.grid.replaceChildren(panel);
+      return;
+    }
+
+    const summary = el('div', 'contract-summary');
+    const priceLine = el('div', 'contract-price', price(market.price));
+    priceLine.title = 'composite price served by the engine; this screen does not recompute it';
+    summary.append(el('div', 'prov-asset', market.asset), priceLine);
+
+    const meta = el('div', 'prov-meta');
+    meta.append(this.metaItem('QUALITY', market.degraded ? 'degraded' : market.quality));
+    meta.append(this.metaItem('DISPERSION', `${bps(market.dispersion_bps)} bps`, true));
+    meta.append(this.metaItem('VENUES', String(market.provenance.length)));
+    meta.append(this.metaItem('COMPUTED', exactStamp(market.computed_at)));
+    summary.append(meta);
+    if (market.degraded && market.degraded_reason) {
+      summary.append(el('div', 'prov-why', market.degraded_reason));
+    }
+    body.append(summary);
+
+    const quoteHead = el('div', 'panel-head sub-head');
+    quoteHead.append(el('h2', undefined, 'QUOTES'), el('span', 'sub', 'bid, ask and the stamp behind them'));
+    body.append(quoteHead);
+
+    const table = el('div', 'table');
+    const thead = el('div', 'thead quote-grid');
+    thead.append(
+      el('span', undefined, 'VENUE'),
+      el('span', undefined, 'FEED · SYMBOL'),
+      el('span', 'num', 'BID'),
+      el('span', 'num', 'ASK'),
+      el('span', 'num derived', 'SPR bps'),
+      el('span', undefined, 'VENUE TS'),
+      el('span', undefined, 'RECEIVED'),
+      el('span', 'num', 'LAT'),
+      el('span', undefined, 'LIC'),
+      el('span', undefined, 'Q'),
+    );
+    const tbody = el('div', 'tbody');
+    for (const quote of quotes) {
+      const row = el('div', 'trow quote-grid');
+      const stamp = quote.provenance;
+      row.append(
+        el('span', 'venue', quote.venue),
+        el('span', 'feed', `${stamp.feed_id} · ${stamp.venue_symbol}`),
+        el('span', 'num', quote.bid === null ? '—' : price(quote.bid)),
+        el('span', 'num', quote.ask === null ? '—' : price(quote.ask)),
+        el('span', 'num derived', bps(spreadBps(quote.bid, quote.ask))),
+        el('span', 'ts', utcStamp(stamp.venue_ts), stamp.venue_ts ? 'venue timestamp' : 'venue publishes none'),
+        el('span', 'ts', utcStamp(stamp.received_ts)),
+        el('span', 'lat num', latency(stamp.latency_ms)),
+        el('span', 'lic', stamp.licence_tag),
+        el('span', `q ${stamp.quality}`, stamp.quality === 'real-time' ? 'RT' : stamp.quality === 'delayed' ? 'DLY' : 'CMP'),
+      );
+      tbody.append(row);
+    }
+    if (quotes.length === 0) {
+      tbody.append(el('div', 'empty', 'no quote for this asset in the current tape'));
+    }
+    table.append(thead, tbody);
+    body.append(table);
+
+    const contribHead = el('div', 'panel-head sub-head');
+    contribHead.append(el('h2', undefined, 'COMPOSITE STAMPS'), el('span', 'sub', 'what the price was built from'));
+    body.append(contribHead);
+    const contrib = el('div', 'table');
+    const cHead = el('div', 'thead contrib-grid');
+    cHead.append(
+      el('span', undefined, 'VENUE'),
+      el('span', undefined, 'FEED'),
+      el('span', undefined, 'VENUE TS'),
+      el('span', undefined, 'RECEIVED'),
+      el('span', 'num', 'LAT'),
+      el('span', undefined, 'LIC'),
+      el('span', undefined, 'Q'),
+    );
+    const cBody = el('div', 'tbody');
+    for (const stamp of market.provenance) {
+      const row = el('div', 'trow contrib-grid');
+      row.append(
+        el('span', 'venue', stamp.venue),
+        el('span', 'feed', `${stamp.feed_id} · ${stamp.venue_symbol}`),
+        el('span', 'ts', utcStamp(stamp.venue_ts), stamp.venue_ts ? 'venue timestamp' : 'venue publishes none'),
+        el('span', 'ts', utcStamp(stamp.received_ts)),
+        el('span', 'lat num', latency(stamp.latency_ms)),
+        el('span', 'lic', stamp.licence_tag),
+        el('span', `q ${stamp.quality}`, stamp.quality === 'real-time' ? 'RT' : stamp.quality === 'delayed' ? 'DLY' : 'CMP'),
+      );
+      cBody.append(row);
+    }
+    contrib.append(cHead, cBody);
+    body.append(contrib);
+
+    const lastBar = this.series.rows.filter((bar) => bar.asset === asset).at(-1);
+    const historyHead = el('div', 'panel-head sub-head');
+    historyHead.append(el('h2', undefined, 'HISTORY'), el('span', 'sub', 'one-minute bars from the store'));
+    body.append(historyHead);
+    const history = el('div', 'history');
+    if (lastBar) {
+      const items: Array<[string, string]> = [
+        ['MINUTE', lastBar.minute.replace('T', ' ')],
+        ['OPEN', price(lastBar.open)],
+        ['HIGH', price(lastBar.high)],
+        ['LOW', price(lastBar.low)],
+        ['CLOSE', price(lastBar.close)],
+        ['SAMPLES', String(lastBar.samples)],
+        ['SOURCE', `${lastBar.provenance.feed_id} · ${lastBar.provenance.venue_symbol}`],
+        ['QUALITY', lastBar.provenance.quality],
+        ['RECEIVED', exactStamp(lastBar.provenance.received_ts)],
+      ];
+      for (const [key, value] of items) {
+        const box = el('span');
+        box.append(el('span', 'k', `${key} `), el('span', 'v', value));
+        history.append(box);
+      }
+    } else {
+      history.append(el('span', 'empty', 'no bars in the store for this asset yet'));
+    }
+    body.append(history);
+
+    body.append(
+      el(
+        'div',
+        'contract-note',
+        'Every figure above is served by the engine with the stamp shown beside it. Two values are computed here and labelled: ' +
+          'spread, from the served bid and ask, and age. A number that could not be traced to a stamp is not on this page.',
+      ),
+    );
+
+    panel.append(body);
+    this.grid.replaceChildren(panel);
   }
 
   /* ------------------------------------------------------------------- boot */
@@ -287,6 +550,7 @@ class Desk {
     this.drawChart();
     this.paintChartMeta();
     this.paintFeeds();
+    this.paintLink();
   }
 
   private drawChart(): void {
@@ -495,6 +759,16 @@ class Desk {
 
   private tick(): void {
     this.ensureSeries();
+    // The contract page is a snapshot of live state, so it refreshes itself; the
+    // scroll position is kept so a reader is not thrown to the top every 2s.
+    if (location.hash.startsWith('#/contract/') && Date.now() - this.contractRenderedAt > 2000) {
+      const scroller = this.grid.querySelector('.contract-body');
+      const top = scroller?.scrollTop ?? 0;
+      this.applyRoute();
+      const next = this.grid.querySelector('.contract-body');
+      if (next) next.scrollTop = top;
+      this.contractRenderedAt = Date.now();
+    }
     const now = Date.now();
     this.clockValue.textContent = utcClock(now);
     const ageMs = this.snapshotAgeMs(now);
@@ -510,6 +784,7 @@ class Desk {
     this.paintStatusBar();
     this.paintChartMeta();
     this.paintFeeds();
+    this.paintLink();
   }
 
   private paintStatus(): void {
@@ -850,6 +1125,11 @@ class Desk {
     }
   }
 
+  private paintLink(): void {
+    const hash = location.hash || '#/desk';
+    if (this.linkChip.textContent !== hash) this.linkChip.textContent = hash;
+  }
+
   private paintStatusBar(): void {
     const now = Date.now();
     const marketAge = ageOf(this.market.frame?.generated_at ?? null, now);
@@ -908,6 +1188,16 @@ class Desk {
       }
       if (event.key === 'Escape') {
         this.help.hidden = true;
+        if (location.hash) location.hash = '';
+        return;
+      }
+      if (event.key === 'w' && !event.metaKey && !event.ctrlKey) {
+        location.hash = '/ws?left=tape,series&right=provenance,feeds';
+        return;
+      }
+      if (event.key === 'c' && !event.metaKey && !event.ctrlKey) {
+        const asset = this.selectedAsset();
+        if (asset) this.openContract(asset);
         return;
       }
       const assets = this.assets();

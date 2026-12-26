@@ -20,8 +20,11 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { connect } from 'node:net';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
+import { acceptKey, fixturePayload, streamFrame, type Scenario } from './fixture';
 
 const PORT = Number(process.env.PORT ?? 4173);
+/** Set to `lag` or `revoked` to serve the wire contract from fixtures instead of the engine. */
+const FIXTURE = (process.env.SHESHA_FIXTURE ?? '').trim() as Scenario | '';
 const ENGINE = new URL(process.env.SHESHA_ENGINE ?? 'http://127.0.0.1:8081');
 const DIST = resolve(process.env.DIST ?? 'dist');
 
@@ -43,7 +46,7 @@ function readSeat(): string {
   process.exit(1);
 }
 
-const SEAT = readSeat();
+const SEAT = FIXTURE ? 'fixture' : readSeat();
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -77,6 +80,12 @@ function serveStatic(pathname: string, response: ServerResponse): void {
   const type = MIME[extname(file)] ?? 'application/octet-stream';
   response.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
   response.end(readFileSync(file));
+}
+
+function fixtureHttp(request: IncomingMessage, response: ServerResponse): void {
+  const body = JSON.stringify(fixturePayload(request.url ?? '/'));
+  response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  response.end(body);
 }
 
 function proxyHttp(request: IncomingMessage, response: ServerResponse): void {
@@ -153,6 +162,10 @@ const server = createServer((request, response) => {
       response.writeHead(405, { 'content-type': 'application/json' }).end('{"error":"read only"}');
       return;
     }
+    if (FIXTURE) {
+      fixtureHttp(request, response);
+      return;
+    }
     proxyHttp(request, response);
     return;
   }
@@ -163,10 +176,54 @@ const server = createServer((request, response) => {
   serveStatic(url, response);
 });
 
-server.on('upgrade', (request, socket, head) => proxyUpgrade(request, socket, head));
+/**
+ * The fixture socket. Same handshake and the same frame shapes the gateway sends,
+ * so the screen runs its real decode path; only the data and the close are staged.
+ */
+function fixtureUpgrade(request: IncomingMessage, rawSocket: import('node:stream').Duplex): void {
+  const socket = rawSocket as import('node:net').Socket;
+  const key = String(request.headers['sec-websocket-key'] ?? '');
+  const scenario = (FIXTURE || 'lag') as Scenario;
+  socket.write(
+    [
+      'HTTP/1.1 101 Switching Protocols',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Accept: ${acceptKey(key)}`,
+      '',
+      '',
+    ].join('\r\n'),
+  );
+  let index = 0;
+  const timer = setInterval(() => {
+    const step = streamFrame(scenario, index, request.url ?? '/v1/tape');
+    index += 1;
+    if ('close' in step) {
+      socket.write(step.close);
+      clearInterval(timer);
+      setTimeout(() => socket.end(), 50);
+      return;
+    }
+    socket.write(step.frame);
+  }, 700);
+  socket.on('error', () => clearInterval(timer));
+  socket.on('close', () => clearInterval(timer));
+}
+
+server.on('upgrade', (request, socket, head) => {
+  if (FIXTURE) {
+    fixtureUpgrade(request, socket);
+    return;
+  }
+  proxyUpgrade(request, socket, head);
+});
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`shesha desk on http://127.0.0.1:${PORT}`);
+  if (FIXTURE) {
+    console.log(`  FIXTURE MODE (${FIXTURE}): synthetic frames, no engine, no seat. Not live data.`);
+    return;
+  }
   console.log(`  engine gateway ${ENGINE.origin}  ·  seat token held in this process, never sent to the browser`);
   console.log(`  static root ${DIST}`);
 });
