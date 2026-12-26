@@ -1,6 +1,6 @@
 import './styles.css';
-import { openStream, type StreamHandle, type StreamState } from './engine/client';
-import { isMarket, isTape, type Frame, type MarketRow, type TapeRow } from './engine/types';
+import { fetchSnapshot, openStream, type StreamHandle, type StreamState } from './engine/client';
+import { isMarket, isTape, type Frame, type MarketRow, type SeriesRow, type TapeRow } from './engine/types';
 import { age, ageOf, bps, exactStamp, latency, price, spreadBps, utcClock, utcStamp } from './ui/format';
 
 /**
@@ -55,6 +55,18 @@ class Desk {
   private streams: StreamHandle[] = [];
   private tapeRows = new Map<string, HTMLElement>();
   private provRows = new Map<string, HTMLElement>();
+  private health: { status: string; updated_at: string; assets: number; quotes: number } | null = null;
+  private healthError: string | null = null;
+  private series: { asset: string | null; rows: SeriesRow[]; error: string | null; fetchedAt: number } = {
+    asset: null,
+    rows: [],
+    error: null,
+    fetchedAt: 0,
+  };
+  private readonly feedBody = el('div', 'tbody');
+  private readonly feedRows = new Map<string, HTMLElement>();
+  private readonly chartCanvas = el('canvas', 'chart-canvas');
+  private readonly chartMeta = el('span', 'right', '');
 
   // header
   private readonly pill = el('div', 'pill');
@@ -126,6 +138,20 @@ class Desk {
     tapeTable.append(tapeThead, this.tapeBody);
     tapePanel.append(tapeHead, tapeTable);
 
+    const chartPanel = el('section', 'panel chart');
+    const chartHead = el('div', 'panel-head');
+    chartHead.append(
+      el('h2', undefined, 'SERIES'),
+      el('span', 'sub', 'one-minute bars from the store'),
+      this.chartMeta,
+    );
+    const chartBody = el('div', 'chart-body');
+    chartBody.append(this.chartCanvas);
+    chartPanel.append(chartHead, chartBody);
+
+    const leftColumn = el('div', 'column');
+    leftColumn.append(tapePanel, chartPanel);
+
     const provPanel = el('section', 'panel prov');
     const provHeadBar = el('div', 'panel-head');
     provHeadBar.append(
@@ -145,12 +171,39 @@ class Desk {
     provTable.append(this.provHead, provThead, this.provBody);
     provPanel.append(provHeadBar, provTable);
 
-    grid.append(tapePanel, provPanel);
+    // Feeds: one row per venue, aggregated from the tape the gateway served.
+    // Nothing here is a new number; it is a count, a last-seen stamp and the
+    // worst quality flag among that venue's served rows.
+    const feedPanel = el('section', 'panel feeds');
+    const feedHead = el('div', 'panel-head');
+    feedHead.append(
+      el('h2', undefined, 'FEEDS'),
+      el('span', 'sub', 'one row per venue, from the tape'),
+    );
+    const feedThead = el('div', 'thead feed-grid');
+    feedThead.append(
+      el('span', undefined, 'VENUE'),
+      el('span', undefined, 'FEED'),
+      el('span', 'num', 'ASSETS'),
+      el('span', 'col-vts', 'LAST VENUE TS'),
+      el('span', 'num', 'LAT'),
+      el('span', undefined, 'QUAL'),
+    );
+    const feedTable = el('div', 'table');
+    feedTable.append(feedThead, this.feedBody);
+    feedPanel.append(feedHead, feedTable);
+
+    const rightColumn = el('div', 'column right');
+    rightColumn.append(provPanel, feedPanel);
+
+    grid.append(leftColumn, rightColumn);
 
     const status = el('footer', 'statusbar');
     status.append(this.statusLeft, this.statusRight);
 
-    this.root.append(bar, this.lagBanner, this.strip, grid, status);
+    const stripWrap = el('div', 'strip-wrap');
+    stripWrap.append(this.strip);
+    this.root.append(bar, this.lagBanner, stripWrap, grid, status);
     this.buildHelp();
     this.root.append(this.help);
   }
@@ -193,7 +246,10 @@ class Desk {
   start(): void {
     this.bindKeys();
     this.connect();
+    void this.pollHealth();
+    window.setInterval(() => void this.pollHealth(), 2000);
     window.setInterval(() => this.tick(), 200);
+    window.addEventListener('resize', () => this.drawChart());
     window.setInterval(() => this.paint(), 500);
   }
 
@@ -219,6 +275,122 @@ class Desk {
     this.paint();
   }
 
+  private async loadSeries(asset: string): Promise<void> {
+    try {
+      const snapshot = await fetchSnapshot(`/v1/series?asset=${encodeURIComponent(asset)}`);
+      const rows = snapshot.rows.filter((row): row is SeriesRow => row.kind === 'series');
+      rows.sort((a, b) => (a.minute < b.minute ? -1 : a.minute > b.minute ? 1 : 0));
+      this.series = { asset, rows, error: null, fetchedAt: Date.now() };
+    } catch (error) {
+      this.series = { asset, rows: [], error: String(error), fetchedAt: Date.now() };
+    }
+    this.drawChart();
+    this.paintChartMeta();
+    this.paintFeeds();
+  }
+
+  private drawChart(): void {
+    const canvas = this.chartCanvas;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (width === 0 || height === 0) return;
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.clearRect(0, 0, width, height);
+
+    const style = getComputedStyle(document.documentElement);
+    const ink = style.getPropertyValue('--ink-4').trim() || '#3d4653';
+    const ink2 = style.getPropertyValue('--ink-3').trim() || '#647080';
+    const up = style.getPropertyValue('--up').trim() || '#4aa878';
+    const down = style.getPropertyValue('--down').trim() || '#c9635c';
+
+    const rows = this.series.rows;
+    if (rows.length === 0) {
+      context.fillStyle = ink2;
+      context.font = '11px ui-monospace, monospace';
+      const message = this.series.error ?? 'no one-minute bars in the store for this asset yet';
+      context.fillText(message, 12, 24);
+      return;
+    }
+
+    const padLeft = 8;
+    const padRight = 64;
+    const padTop = 10;
+    const padBottom = 18;
+    const plotWidth = width - padLeft - padRight;
+    const plotHeight = height - padTop - padBottom;
+
+    let low = Infinity;
+    let high = -Infinity;
+    for (const bar of rows) {
+      low = Math.min(low, bar.low);
+      high = Math.max(high, bar.high);
+    }
+    const span = high - low || Math.max(high * 0.001, 0.000001);
+    const y = (value: number): number => padTop + plotHeight - ((value - low) / span) * plotHeight;
+
+    context.strokeStyle = ink;
+    context.lineWidth = 1;
+    context.font = '9px ui-monospace, monospace';
+    context.fillStyle = ink2;
+    for (let i = 0; i <= 4; i += 1) {
+      const value = low + (span * i) / 4;
+      const py = Math.round(y(value)) + 0.5;
+      context.beginPath();
+      context.moveTo(padLeft, py);
+      context.lineTo(padLeft + plotWidth, py);
+      context.stroke();
+      context.fillText(price(value), padLeft + plotWidth + 6, py + 3);
+    }
+
+    const slot = plotWidth / rows.length;
+    const bodyWidth = Math.max(1, Math.min(9, slot * 0.62));
+    rows.forEach((bar, index) => {
+      const cx = padLeft + slot * (index + 0.5);
+      const rising = bar.close >= bar.open;
+      context.strokeStyle = rising ? up : down;
+      context.fillStyle = rising ? up : down;
+      context.beginPath();
+      context.moveTo(Math.round(cx) + 0.5, y(bar.high));
+      context.lineTo(Math.round(cx) + 0.5, y(bar.low));
+      context.stroke();
+      const top = y(Math.max(bar.open, bar.close));
+      const bottom = y(Math.min(bar.open, bar.close));
+      context.fillRect(cx - bodyWidth / 2, top, bodyWidth, Math.max(1, bottom - top));
+    });
+
+    context.fillStyle = ink2;
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first && last) {
+      context.fillText(first.minute.replace('T', ' '), padLeft, height - 5);
+      const label = last.minute.replace('T', ' ');
+      const widthOfLabel = context.measureText(label).width;
+      context.fillText(label, padLeft + plotWidth - widthOfLabel, height - 5);
+    }
+  }
+
+  private paintChartMeta(): void {
+    const rows = this.series.rows;
+    if (rows.length === 0) {
+      this.chartMeta.textContent = this.series.error ? 'series unavailable' : 'no bars yet';
+      return;
+    }
+    const stamp = rows[rows.length - 1]?.provenance;
+    const source = stamp ? `${stamp.feed_id} · ${stamp.quality}` : 'unknown source';
+    this.chartMeta.textContent = `${this.series.asset ?? ''} · ${rows.length} bars · ${source}`;
+    this.chartMeta.title = stamp
+      ? `history from ${stamp.venue} ${stamp.venue_symbol}, quality ${stamp.quality}; series rows carry a receipt stamp, not a venue timestamp`
+      : '';
+  }
+
   private onFrame(feed: FeedState, frame: Frame, at: number): void {
     feed.frame = frame;
     feed.receivedAtMs = at;
@@ -241,13 +413,12 @@ class Desk {
   }
 
   private tapeRowsServed(): TapeRow[] {
-    const rows = (this.tape.frame?.rows ?? []).filter(isTape);
-    return rows.slice().sort((a, b) => {
-      const left = Date.parse(a.provenance.received_ts);
-      const right = Date.parse(b.provenance.received_ts);
-      if (Number.isNaN(left) || Number.isNaN(right)) return 0;
-      return right - left;
-    });
+    // Delivered order is the contract's order: the engine sorts on each venue's
+    // exchange timestamp where it publishes one, and on receipt time otherwise.
+    // Only the engine can do that, because only it holds the venue clock, so the
+    // screen does not re-sort. Freshness is read from the quality field, never
+    // inferred from a row's position.
+    return (this.tape.frame?.rows ?? []).filter(isTape);
   }
 
   private assets(): string[] {
@@ -289,7 +460,41 @@ class Desk {
 
   /* --------------------------------------------------------------- painting */
 
+  /**
+   * /v1/health is a pass-through, not a row, so it carries no provenance. Its
+   * updated_at is the engine's own last cycle: that is how the screen tells an
+   * engine that has stopped refreshing from a socket of ours that dropped.
+   */
+  private async pollHealth(): Promise<void> {
+    try {
+      const response = await fetch('/v1/health', { cache: 'no-store', headers: { Accept: 'application/json' } });
+      const body = await response.text();
+      if (!response.ok) throw new Error(`${response.status} ${body}`);
+      const parsed = JSON.parse(body) as { status?: string; updated_at?: string; assets?: number; quotes?: number };
+      if (typeof parsed.updated_at !== 'string') throw new Error('health payload has no updated_at');
+      this.health = {
+        status: parsed.status ?? 'unknown',
+        updated_at: parsed.updated_at,
+        assets: parsed.assets ?? 0,
+        quotes: parsed.quotes ?? 0,
+      };
+      this.healthError = null;
+    } catch (error) {
+      this.health = null;
+      this.healthError = String(error);
+    }
+  }
+
+  private ensureSeries(): void {
+    const asset = this.selectedAsset();
+    if (!asset) return;
+    if (this.series.asset !== asset || Date.now() - this.series.fetchedAt > 60_000) {
+      void this.loadSeries(asset);
+    }
+  }
+
   private tick(): void {
+    this.ensureSeries();
     const now = Date.now();
     this.clockValue.textContent = utcClock(now);
     const ageMs = this.snapshotAgeMs(now);
@@ -303,6 +508,8 @@ class Desk {
     this.paintTape();
     this.paintProvenance();
     this.paintStatusBar();
+    this.paintChartMeta();
+    this.paintFeeds();
   }
 
   private paintStatus(): void {
@@ -317,6 +524,9 @@ class Desk {
     if (revoked) {
       cls = 'bad';
       label = 'SEAT REFUSED';
+    } else if (this.healthError) {
+      cls = 'bad';
+      label = 'ENGINE DOWN';
     } else if (this.lastError) {
       cls = 'bad';
       label = 'ENGINE ERROR';
@@ -368,6 +578,7 @@ class Desk {
       card.onclick = () => {
         this.selected = this.assets().indexOf(row.asset);
         this.paint();
+        void this.loadSeries(row.asset);
       };
 
       card.append(el('span', 'sym', row.asset));
@@ -570,6 +781,75 @@ class Desk {
     q.title = stamp.quality;
   }
 
+  private paintFeeds(): void {
+    const byVenue = new Map<string, TapeRow[]>();
+    for (const row of this.tapeRowsServed()) {
+      const list = byVenue.get(row.venue) ?? [];
+      list.push(row);
+      byVenue.set(row.venue, list);
+    }
+
+    if (byVenue.size === 0) {
+      if (this.feedRows.size === 0) {
+        this.feedBody.replaceChildren(el('div', 'empty', 'no venue has reported yet'));
+      }
+      return;
+    }
+    for (const stale of Array.from(this.feedBody.querySelectorAll('.empty'))) stale.remove();
+
+    const seen = new Set<string>();
+    let previous: HTMLElement | null = null;
+    for (const [venue, rows] of byVenue) {
+      seen.add(venue);
+      let node = this.feedRows.get(venue);
+      if (!node) {
+        node = el('div', 'trow feed-grid');
+        node.append(
+          el('span', 'venue'),
+          el('span', 'feed'),
+          el('span', 'num'),
+          el('span', 'ts col-vts'),
+          el('span', 'num'),
+          el('span', 'q'),
+        );
+        this.feedRows.set(venue, node);
+      }
+
+      const newest = rows.reduce((best, row) =>
+        Date.parse(row.provenance.received_ts) > Date.parse(best.provenance.received_ts) ? row : best,
+      );
+      const delayed = rows.some((row) => row.provenance.quality !== 'real-time');
+      const cells = node.children;
+      const set = (index: number, value: string, title?: string): void => {
+        const cell = cells[index] as HTMLElement;
+        if (cell.textContent !== value) cell.textContent = value;
+        if (title !== undefined) cell.title = title;
+      };
+      set(0, venue);
+      set(1, newest.provenance.feed_id);
+      set(2, String(new Set(rows.map((row) => row.asset)).size));
+      set(3, utcStamp(newest.provenance.venue_ts), newest.provenance.venue_ts ? 'venue timestamp' : 'venue publishes none');
+      set(4, latency(newest.provenance.latency_ms));
+      const quality = delayed ? 'delayed' : 'real-time';
+      const label = delayed ? 'DLY' : 'RT';
+      const cell = cells[5] as HTMLElement;
+      if (cell.textContent !== label) {
+        cell.textContent = label;
+        cell.className = `q ${quality}`;
+      }
+
+      const target: Node | null = previous ? previous.nextSibling : this.feedBody.firstChild;
+      if (node !== target) this.feedBody.insertBefore(node, target);
+      previous = node;
+    }
+    for (const [venue, node] of this.feedRows) {
+      if (!seen.has(venue)) {
+        node.remove();
+        this.feedRows.delete(venue);
+      }
+    }
+  }
+
   private paintStatusBar(): void {
     const now = Date.now();
     const marketAge = ageOf(this.market.frame?.generated_at ?? null, now);
@@ -596,7 +876,17 @@ class Desk {
       right.append(box);
     };
     const engine = el('span', 'hide-sm');
-    engine.append(el('span', 'k', 'ENGINE '), el('span', 'v', `${this.marketRows().length} composites · ${this.tapeRowsServed().length} quotes served`));
+    if (this.health) {
+      const engineAge = ageOf(this.health.updated_at, now);
+      const stale = engineAge !== null && engineAge > 5000;
+      engine.append(
+        el('span', 'k', 'ENGINE '),
+        el('span', 'v', `${this.health.status} · ${this.health.assets} assets · ${this.health.quotes} quotes · updated `),
+        el('span', stale ? 'err' : 'v', age(engineAge)),
+      );
+    } else {
+      engine.append(el('span', 'k', 'ENGINE '), el('span', 'err', this.healthError ?? 'unknown'));
+    }
     right.append(engine);
     if (this.lastError) addR('LAST ERROR', this.lastError, 'err');
     const keys = el('span', 'keys');

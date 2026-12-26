@@ -178,6 +178,18 @@ body { overflow: hidden; }
 
 /* ---------- panels ---------- */
 
+.column { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); }
+.column .panel { border-right: 0; }
+.panel.tape { flex: 0 0 auto; }
+.panel.tape .tbody { max-height: 42vh; }
+.column.right .panel.prov { flex: 0 0 auto; }
+.column.right .panel.feeds { flex: 1 1 auto; border-top: 1px solid var(--line); min-height: 0; }
+.panel.chart { flex: 1 1 auto; min-height: 190px; border-top: 1px solid var(--line); }
+.chart-body { flex: 1; min-height: 0; padding: 6px 6px 2px; }
+.chart-canvas { display: block; width: 100%; height: 100%; }
+
+.strip-wrap { position: relative; }
+
 .grid {
   display: grid;
   grid-template-columns: minmax(0, 1.62fr) minmax(340px, 1fr);
@@ -242,6 +254,7 @@ body { overflow: hidden; }
 
 .tape-grid { grid-template-columns: 76px 88px 62px minmax(74px, 1fr) 92px 92px 50px 44px 30px; }
 .prov-grid { grid-template-columns: 66px minmax(78px, 1fr) 84px 84px 44px 44px; }
+.feed-grid { grid-template-columns: 66px minmax(84px, 1fr) 46px 92px 44px 34px; }
 
 .empty {
   padding: 16px 12px;
@@ -337,8 +350,24 @@ body { overflow: hidden; }
   .mkt .why { font-size: 8.5px; }
 
   .grid { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+  .column { border-right: 0; }
   .panel { border-right: 0; }
-  .panel.prov { border-top: 1px solid var(--line); max-height: 42vh; }
+  .panel.tape { flex: 1 1 auto; }
+  .panel.tape .tbody { max-height: none; }
+  .panel.feeds { display: none; }
+  .panel.chart { flex: 0 0 148px; min-height: 148px; }
+  .panel.prov { border-top: 1px solid var(--line); max-height: 34vh; }
+  /* a clipped card at the right edge is a scroller, not a broken layout */
+  .strip-wrap::after {
+    content: "";
+    position: absolute;
+    right: 0; top: 0; bottom: 0;
+    width: 26px;
+    background: linear-gradient(to right, rgba(18, 22, 29, 0), var(--panel-2) 72%);
+    pointer-events: none;
+  }
+  .strip { scroll-snap-type: x proximity; }
+  .mkt { scroll-snap-align: start; }
   .panel-head { padding: 6px 8px; gap: 8px; }
   .panel-head h2 { font-size: 9px; letter-spacing: 0.16em; }
   .panel-head .sub { font-size: 8.5px; }
